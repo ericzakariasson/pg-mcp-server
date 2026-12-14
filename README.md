@@ -31,12 +31,25 @@ Add to your MCP client settings:
 - `DEBUG` - Enable debug logging (default: `false`)
 - `PG_SSL_ROOT_CERT` - Optional path to a TLS CA bundle (e.g., AWS RDS global bundle)
 
+### Read-only mode
+
+Unless `DANGEROUSLY_ALLOW_WRITE_OPS` is enabled, the server is read-only and this is enforced by PostgreSQL itself:
+
+- Each `query` call runs inside a `READ ONLY` transaction that is always rolled back.
+- Only a single SQL statement is accepted per call, so a query cannot end the transaction and run more statements.
+- Database sessions default to `default_transaction_read_only = on`.
+- Queries are also pre-checked so that obvious writes and multi-statement input fail with a clear error.
+
+For defense in depth, connect with a database role that has only the privileges you need (for example, `SELECT` on the relevant schemas). A read-only transaction protects database data and schema. It cannot restrict superuser-only side effects such as server file access, or extensions that open their own connections (e.g. `dblink`).
+
+With `DANGEROUSLY_ALLOW_WRITE_OPS=true`, queries run as-is, including multiple statements.
+
 ## Usage
 
 ### Transports
 
 - Default transport is **stdio**. Switch to **HTTP** with the `--transport` flag.
-- HTTP mode serves the MCP Streamable HTTP endpoint at `/mcp` on `PORT` (default `3000`).
+- HTTP mode serves the MCP Streamable HTTP endpoint at `/mcp`, bound to `127.0.0.1:3000` by default.
 - Clients that support Streamable HTTP should connect to `http://localhost:3000/mcp`.
 
 Start commands:
@@ -45,9 +58,37 @@ Start commands:
 # stdio transport (default, via installed CLI)
 pg-mcp-server --transport=stdio
 
-# http transport
+# http transport (localhost only)
 pg-mcp-server --transport=http
 ```
+
+### HTTP transport security
+
+The HTTP transport is secure by default, following the [MCP Streamable HTTP security guidance](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#security-warning):
+
+- It binds to `127.0.0.1` unless you choose another address.
+- It validates the `Host` header against an allowlist (localhost by default) to block DNS rebinding.
+- It validates the `Origin` header, when present, against an allowlist (any `http(s)` origin on `localhost`, `127.0.0.1` or `[::1]` by default). Requests without an `Origin` header, such as those from non-browser clients, are allowed.
+- It requires a bearer token (`Authorization: Bearer <token>`) when `MCP_AUTH_TOKEN` is set. A token is **mandatory** when binding to a non-loopback address; the server refuses to start without one.
+
+| Flag                | Environment variable  | Default                        | Description                                                                                                                                  |
+| ------------------- | --------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--host`            | `MCP_HOST`            | `127.0.0.1`                    | Address to bind to. Use `0.0.0.0` / `::` to listen on all interfaces (requires `MCP_AUTH_TOKEN`).                                           |
+| `--port`            | `PORT`                | `3000`                         | Port to listen on.                                                                                                                           |
+| -                   | `MCP_AUTH_TOKEN`      | unset                          | Bearer token clients must send. At least 16 characters. Only settable via environment so it doesn't show up in process listings.             |
+| `--allowed-hosts`   | `MCP_ALLOWED_HOSTS`   | `localhost,127.0.0.1,::1`      | Comma-separated hostnames accepted in the `Host` header (ports are ignored). Replaces the default list; the `--host` address is always added. |
+| `--allowed-origins` | `MCP_ALLOWED_ORIGINS` | loopback origins on any port   | Comma-separated exact origins (e.g. `https://app.example.com`) accepted in the `Origin` header. Replaces the default.                         |
+
+CLI flags take precedence over environment variables.
+
+Exposing the server on your network:
+
+```bash
+export MCP_AUTH_TOKEN="$(openssl rand -hex 32)"
+pg-mcp-server --transport=http --host 0.0.0.0 --allowed-hosts db-mcp.internal.example.com
+```
+
+Clients then connect to `http://db-mcp.internal.example.com:3000/mcp` with an `Authorization: Bearer $MCP_AUTH_TOKEN` header. Put the server behind TLS (e.g. a reverse proxy) when traffic leaves the machine.
 
 ### Tools
 
@@ -104,6 +145,9 @@ DEBUG=true bun run index.ts -- --transport=stdio
 bun run index.ts -- --transport=http
 DEBUG=true bun run index.ts -- --transport=http
 bun test                      # Run tests
+
+# Also run the PostgreSQL integration tests (use a disposable database)
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres bun test
 ```
 
 Use local build in MCP client settings:

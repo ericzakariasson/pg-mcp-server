@@ -37,7 +37,7 @@ export function createPostgresMcpServer(transportKind: TransportKind = "stdio"):
 
   const server = new McpServer({
     name: "postgres-mcp-server",
-    version: "0.1.0",
+    version: "0.4.0",
   });
 
   // Register query tool
