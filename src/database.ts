@@ -117,14 +117,20 @@ export class DatabaseConnection {
       idle_timeout: 20,
       connect_timeout: connectionTimeout,
       prepare: prepareStatements,
-      onnotice: debug
-        ? (notice) => this.logger.debug("PostgreSQL Notice", { notice })
-        : undefined,
+      // Always set: the postgres.js default prints to stdout, which would
+      // corrupt the stdio JSON-RPC stream.
+      onnotice: (notice) => this.logger.debug("PostgreSQL Notice", { notice }),
       transform: {
         undefined: null, // Transform undefined values to null for PostgreSQL compatibility
       },
       fetch_types: fetchTypes ?? true,
     };
+
+    if (!this.config.allowWriteOps) {
+      // Defense in depth: every session on this pool starts read-only, so even
+      // internal queries outside executeQuery cannot write.
+      connectionOptions.connection = { default_transaction_read_only: true };
+    }
 
     // Configure SSL/TLS based on configuration
     this.configureSsl(connectionOptions);
@@ -246,7 +252,9 @@ export class DatabaseConnection {
       });
 
       const startTime = Date.now();
-      const result = await this.sql.unsafe(query);
+      const result = this.config.allowWriteOps
+        ? await this.sql.unsafe(query)
+        : await this.executeReadOnlyQuery(query);
       const duration = Date.now() - startTime;
 
       this.logger.info("Query executed successfully", {
@@ -263,6 +271,43 @@ export class DatabaseConnection {
         code,
         detail
       );
+    }
+  }
+
+  /**
+   * Execute an untrusted query with read-only guarantees enforced by PostgreSQL.
+   *
+   * - The query runs inside `BEGIN TRANSACTION READ ONLY`, so PostgreSQL rejects
+   *   any write, DDL, `SELECT ... INTO`, `EXPLAIN ANALYZE <write>`, etc.
+   * - It is sent with the extended query protocol, which PostgreSQL limits to a
+   *   single statement. This stops input such as `COMMIT; <write>` from leaving
+   *   the read-only transaction.
+   * - The transaction is always rolled back, which also reverts any session
+   *   settings (`SET`, `set_config`) the query changed. The rollback is
+   *   load-bearing: PostgreSQL does not apply the READ ONLY check to every
+   *   statement (e.g. `EXPLAIN ANALYZE CREATE TABLE ... AS`), so never change
+   *   it to COMMIT.
+   */
+  private async executeReadOnlyQuery(
+    query: string
+  ): Promise<Record<string, unknown>[]> {
+    const conn = await this.sql.reserve();
+    try {
+      await conn.unsafe("BEGIN TRANSACTION READ ONLY");
+      // `simple` is a runtime option of postgres.js that is missing from its
+      // types; without it, parameterless queries use the simple protocol,
+      // which allows multiple statements.
+      const options = { prepare: false, simple: false } as postgres.UnsafeQueryOptions;
+      return await conn.unsafe(query, [], options);
+    } finally {
+      try {
+        await conn.unsafe("ROLLBACK");
+      } catch (error) {
+        this.logger.warn("Failed to roll back read-only transaction", {
+          error: extractErrorDetails(error).message,
+        });
+      }
+      conn.release();
     }
   }
 
