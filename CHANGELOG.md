@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.4.0] - 2026-12-14
+
+### Security
+
+- Read-only mode is now enforced by PostgreSQL rather than by inspecting the query text alone. Previously, specially crafted queries could get past the read-only check and modify data or schema. Read-only queries now:
+  - run inside a `READ ONLY` transaction that is always rolled back
+  - are limited to a single statement (extended query protocol)
+  - run on sessions that default to `default_transaction_read_only = on`
+- The read-only query pre-check now understands nested comments, dollar quoting, escape strings and quoted identifiers. It rejects multiple statements, `SELECT ... INTO`, and `EXPLAIN ANALYZE` of write statements.
+- The HTTP transport is now secure by default:
+  - binds to `127.0.0.1` instead of all interfaces
+  - validates `Host` and `Origin` headers against allowlists to prevent DNS rebinding
+  - supports bearer token authentication via `MCP_AUTH_TOKEN`, which is required when binding to a non-loopback address
+  - limits request bodies to 4 MiB and only serves the `/mcp` path
+
+### Added
+
+- HTTP transport options: `--host` / `MCP_HOST`, `--port` / `PORT`, `MCP_AUTH_TOKEN`, `--allowed-hosts` / `MCP_ALLOWED_HOSTS`, `--allowed-origins` / `MCP_ALLOWED_ORIGINS`
+- PostgreSQL integration tests for read-only enforcement (run when `TEST_DATABASE_URL` is set) and a CI workflow that runs them
+
+### Changed
+
+- **Breaking:** in read-only mode, a `query` call may contain only one SQL statement.
+- **Breaking:** `--transport=http` no longer listens on all interfaces by default. To expose it, pass `--host` and set `MCP_AUTH_TOKEN`.
+
+### Fixed
+
+- PostgreSQL notices are written to the stderr logger instead of stdout, so they can no longer corrupt the stdio transport.
+
 ## [0.3.0] - 2025-11-03
 
 ### Added

@@ -63,7 +63,7 @@ describe("QueryValidator", () => {
     test("handles multiple statements correctly", () => {
       expect(() =>
         validator.validate("SELECT * FROM users; SELECT * FROM orders"),
-      ).not.toThrow();
+      ).toThrow(QueryValidationError);
 
       expect(() =>
         validator.validate("SELECT * FROM users; DELETE FROM orders"),

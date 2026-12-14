@@ -72,9 +72,11 @@ describe("QueryValidator edge cases", () => {
     expect(logger.warnings.length).toBeGreaterThan(0);
   });
 
-  test("allows multiple read-only statements; blocks when a write appears", () => {
+  test("rejects multiple statements in read-only, even if all are reads", () => {
     const validator = new QueryValidator(false, new ConsoleLogger(false));
     expect(() => validator.validate("SELECT 1; SELECT 2"))
+      .toThrow(QueryValidationError);
+    expect(() => validator.validate("SELECT 1;"))
       .not.toThrow();
     expect(() => validator.validate("SELECT 1; INSERT INTO t VALUES (1)"))
       .toThrow(QueryValidationError);
